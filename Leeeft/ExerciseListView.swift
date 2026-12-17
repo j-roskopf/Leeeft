@@ -2,8 +2,10 @@ import SwiftUI
 
 struct ExerciseListView: View {
     @EnvironmentObject private var store: WorkoutStore
+    @State private var navigationPath = NavigationPath()
     @State private var searchText = ""
     @State private var showingAddExercise = false
+    @State private var showingBodyWeightSheet = false
     @State private var editingExercise: Exercise?
     @State private var exercisePendingDeletion: Exercise?
     @State private var showingDeleteConfirmation = false
@@ -19,14 +21,17 @@ struct ExerciseListView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $navigationPath) {
             List {
                 Section {
                     SummaryDashboard(
                         exerciseCount: store.exercises.count,
                         logCount: store.logs.count,
                         totalLifted: store.totalLifted,
-                        dailyTotals: store.dailyLiftTotals()
+                        dailyTotals: store.dailyLiftTotals(),
+                        onSelectWorkouts: {
+                            navigationPath.append(WorkoutHistoryDestination())
+                        }
                     )
                 }
 
@@ -79,9 +84,25 @@ struct ExerciseListView: View {
             .navigationDestination(for: UUID.self) { exerciseID in
                 ExerciseDetailView(exerciseID: exerciseID)
             }
+            .navigationDestination(for: WorkoutHistoryDestination.self) { _ in
+                WorkoutHistoryView()
+            }
             .navigationTitle("Leeeft")
             .searchable(text: $searchText, prompt: "Find a workout")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        showingBodyWeightSheet = true
+                    } label: {
+                        Label(
+                            store.bodyWeight.map { "\($0.liftFormatted) lb" } ?? "Body Weight",
+                            systemImage: "figure.stand"
+                        )
+                        .labelStyle(.titleAndIcon)
+                    }
+                    .accessibilityLabel("Set body weight")
+                }
+
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showingAddExercise = true
@@ -91,6 +112,18 @@ struct ExerciseListView: View {
                     .accessibilityLabel("Add workout")
                 }
             }
+            .sheet(isPresented: $showingBodyWeightSheet) {
+                BodyWeightFormView(
+                    bodyWeight: store.bodyWeight ?? 0,
+                    onCancel: {
+                        showingBodyWeightSheet = false
+                    },
+                    onSave: { newBodyWeight in
+                        store.updateBodyWeight(newBodyWeight)
+                        showingBodyWeightSheet = false
+                    }
+                )
+            }
             .sheet(isPresented: $showingAddExercise) {
                 WorkoutFormView(
                     title: "Add Workout",
@@ -98,8 +131,8 @@ struct ExerciseListView: View {
                     onCancel: {
                         showingAddExercise = false
                     },
-                    onSubmit: { name, equipment in
-                        store.addExercise(named: name, equipment: equipment)
+                    onSubmit: { name, equipment, usesBodyweight in
+                        store.addExercise(named: name, equipment: equipment, usesBodyweight: usesBodyweight)
                         showingAddExercise = false
                     }
                 )
@@ -110,11 +143,17 @@ struct ExerciseListView: View {
                     submitTitle: "Save",
                     name: exercise.name,
                     equipment: exercise.equipment,
+                    usesBodyweight: exercise.usesBodyweight,
                     onCancel: {
                         editingExercise = nil
                     },
-                    onSubmit: { name, equipment in
-                        store.updateExercise(id: exercise.id, name: name, equipment: equipment)
+                    onSubmit: { name, equipment, usesBodyweight in
+                        store.updateExercise(
+                            id: exercise.id,
+                            name: name,
+                            equipment: equipment,
+                            usesBodyweight: usesBodyweight
+                        )
                         editingExercise = nil
                     }
                 )
@@ -139,18 +178,20 @@ struct WorkoutFormView: View {
     let title: String
     let submitTitle: String
     var onCancel: () -> Void
-    var onSubmit: (String, EquipmentType) -> Void
+    var onSubmit: (String, EquipmentType, Bool) -> Void
 
     @State private var name: String
     @State private var equipment: EquipmentType
+    @State private var usesBodyweight: Bool
 
     init(
         title: String,
         submitTitle: String,
         name: String = "",
         equipment: EquipmentType = .cable,
+        usesBodyweight: Bool? = nil,
         onCancel: @escaping () -> Void,
-        onSubmit: @escaping (String, EquipmentType) -> Void
+        onSubmit: @escaping (String, EquipmentType, Bool) -> Void
     ) {
         self.title = title
         self.submitTitle = submitTitle
@@ -158,6 +199,7 @@ struct WorkoutFormView: View {
         self.onSubmit = onSubmit
         _name = State(initialValue: name)
         _equipment = State(initialValue: equipment)
+        _usesBodyweight = State(initialValue: usesBodyweight ?? equipment.defaultsToBodyweight)
     }
 
     var body: some View {
@@ -171,6 +213,15 @@ struct WorkoutFormView: View {
                         }
                     }
                 }
+
+                Section {
+                    Toggle("Include Body Weight", isOn: $usesBodyweight)
+                } footer: {
+                    Text("For assisted or bodyweight lifts. Enter negative weight for assistance, 0 for bodyweight only, or positive weight for added load.")
+                }
+            }
+            .onChange(of: equipment) { _, newValue in
+                usesBodyweight = newValue.defaultsToBodyweight
             }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
@@ -181,7 +232,7 @@ struct WorkoutFormView: View {
 
                 ToolbarItem(placement: .confirmationAction) {
                     Button(submitTitle) {
-                        onSubmit(trimmedName, equipment)
+                        onSubmit(trimmedName, equipment, usesBodyweight)
                     }
                     .disabled(trimmedName.isEmpty)
                 }
@@ -195,11 +246,67 @@ struct WorkoutFormView: View {
     }
 }
 
+private struct BodyWeightFormView: View {
+    var onCancel: () -> Void
+    var onSave: (Double?) -> Void
+
+    @State private var bodyWeight: Double
+
+    init(
+        bodyWeight: Double,
+        onCancel: @escaping () -> Void,
+        onSave: @escaping (Double?) -> Void
+    ) {
+        self.onCancel = onCancel
+        self.onSave = onSave
+        _bodyWeight = State(initialValue: bodyWeight)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    BodyWeightControl(bodyWeight: $bodyWeight)
+                } header: {
+                    Text("Your Body Weight")
+                } footer: {
+                    Text("Used to calculate lift weight on assisted and bodyweight exercises. You can also adjust it whenever you log a set.")
+                }
+
+                if bodyWeight > 0 {
+                    Section {
+                        Button("Clear Body Weight", role: .destructive) {
+                            onSave(nil)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Body Weight")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: onCancel)
+                }
+
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        onSave(bodyWeight > 0 ? bodyWeight : nil)
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+private struct WorkoutHistoryDestination: Hashable {}
+
 private struct SummaryDashboard: View {
     var exerciseCount: Int
     var logCount: Int
     var totalLifted: Double
     var dailyTotals: [LiftDayTotal]
+    var onSelectWorkouts: () -> Void
 
     private let columns = [
         GridItem(.adaptive(minimum: 96), spacing: 10)
@@ -219,7 +326,13 @@ private struct SummaryDashboard: View {
             }
 
             LazyVGrid(columns: columns, alignment: .leading, spacing: 10) {
-                MetricTile(title: "Workouts", value: "\(exerciseCount)")
+                Button(action: onSelectWorkouts) {
+                    MetricTile(title: "Workouts", value: "\(exerciseCount)", showsChevron: true)
+                        .contentShape(RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("View workouts by date")
+
                 MetricTile(title: "Logs", value: "\(logCount)")
                 MetricTile(title: "Total", value: "\(totalLifted.liftFormatted) lb")
             }
@@ -242,13 +355,23 @@ private struct SummaryDashboard: View {
 private struct MetricTile: View {
     var title: String
     var value: String
+    var showsChevron = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(value)
-                .font(.headline)
-                .lineLimit(1)
-                .minimumScaleFactor(0.65)
+            HStack(spacing: 4) {
+                Text(value)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+
+                if showsChevron {
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+            }
 
             Text(title)
                 .font(.caption)
@@ -275,7 +398,7 @@ private struct ExerciseRow: View {
                 Text(exercise.name)
                     .font(.headline)
 
-                Text(exercise.equipment.rawValue)
+                Text(equipmentLabel)
                     .font(.subheadline)
                     .foregroundStyle(isLoggedToday ? .green : .secondary)
 
@@ -298,13 +421,20 @@ private struct ExerciseRow: View {
 
                     Text("\((latestDayTotal ?? latestLog.totalWeight).liftFormatted) lb")
                         .font(.headline)
-                    Text("\(latestLog.weight.liftFormatted) x \(latestLog.reps)")
+                    Text(latestLog.compactSetSummary)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
         }
         .padding(.vertical, 6)
+    }
+
+    private var equipmentLabel: String {
+        if exercise.usesBodyweight && exercise.equipment.defaultsToBodyweight == false {
+            return "\(exercise.equipment.rawValue) · Body Weight"
+        }
+        return exercise.equipment.rawValue
     }
 
     private var equipmentBubble: some View {
